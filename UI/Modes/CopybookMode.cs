@@ -499,9 +499,16 @@ namespace TypeSunny.UI.Modes
             // 更新标题栏进度条和窗口标题
             _main.UpdateTitleProgress(_inputBuffer.Length);
 
-            // 检查是否结束：必须打完且最后一个字正确才结算
-            if (_inputBuffer.Length >= TextInfo.Words.Count
-                && TextInfo.wordStates[TextInfo.Words.Count - 1] == WordStates.RIGHT)
+            // 检查是否结束：正常打完且最后一个字正确才结算；
+            // 但禁用回改时无法回删修正末字，末字错误也必须结算，
+            // 否则输入卡在段尾（不能继续、不能退格、不能结算）会永久死锁。
+            bool tailMatched = TextInfo.Words.Count > 0
+                && TextInfo.wordStates[TextInfo.Words.Count - 1] == WordStates.RIGHT;
+            if (SegmentCompletionPolicy.ShouldFinish(
+                _inputBuffer.Length,
+                TextInfo.Words.Count,
+                tailMatched,
+                _main.IsDisableBackspaceInEffect()))
             {
                 ScheduleFinalVisualsAndStop();
             }
