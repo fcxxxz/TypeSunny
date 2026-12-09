@@ -4940,6 +4940,19 @@ namespace TypeSunny.UI
             get { return Config.GetBool("盲打模式") && StateManager.retypeType != RetypeType.wrongRetype; }
         }
 
+        /// <summary>
+        /// “禁用回改”在当前文本来源下是否实际生效。
+        /// 与 InputBox_PreviewKeyDown / 字帖、临摹模式中的退格拦截条件保持一致：
+        /// 赛文类文本源（raceApi/jbs/jisucup）不受禁用回改限制。
+        /// </summary>
+        internal bool IsDisableBackspaceInEffect()
+        {
+            return Config.GetBool("禁用回改")
+                && StateManager.txtSource != TxtSource.raceApi
+                && StateManager.txtSource != TxtSource.jbs
+                && StateManager.txtSource != TxtSource.jisucup;
+        }
+
         public void RecordTypedWords(int words)
         {
             if (words <= 0)
@@ -6401,25 +6414,34 @@ namespace TypeSunny.UI
             tm1 = new Timer(DelayStop, null, 150, Timeout.Infinite);
         }
 
+        /// <summary>
+        /// 本段是否已经打完、可以进入结算。
+        /// 普通（非看打）模式要求输入长度到达段长且末字判定通过；看打模式（IsLookingType）沿用原有模糊尾判（末 3 字 + 长度容差）。
+        /// 尾字打错时：允许回改则继续等待用户改对（保持既有行为）；禁用回改时无法回删修正，
+        /// 长度到达即结算，避免“输入卡在段尾、无法继续也无法退格”的死锁。
+        /// IME 组合输入未上屏时不会增加已上屏文本长度，因此不会在组合过程中提前结算。
+        /// </summary>
         private bool IsInputEnd()
         {
-            if (!IsLookingType || TextInfo.Words.Count <= 3)
+            int lenA = TextInfo.Words.Count;
+            if (lenA < 1)
+                return false;
+
+            System.Globalization.StringInfo sb = new System.Globalization.StringInfo(TbxInput.Text ?? "");
+            int lenB = sb.LengthInTextElements;
+
+            bool disableBackspaceInEffect = IsDisableBackspaceInEffect();
+
+            if (!IsLookingType || lenA <= 3)
             {
-                System.Globalization.StringInfo sb = new System.Globalization.StringInfo(TbxInput.Text);
+                if (lenB < lenA)
+                    return false;
 
-                int lenA = TextInfo.Words.Count;
-                int lenB = sb.LengthInTextElements;
-
-                return lenA <= lenB && lenA >= 1 &&
-                       TextInfo.Words.Last() == sb.SubstringByTextElements(lenA - 1, 1);
+                bool lastCharCorrect = TextInfo.Words.Last() == sb.SubstringByTextElements(lenA - 1, 1);
+                return SegmentCompletionPolicy.ShouldFinish(lenB, lenA, lastCharCorrect, disableBackspaceInEffect);
             }
             else
             {
-                System.Globalization.StringInfo sb = new System.Globalization.StringInfo(TbxInput.Text);
-
-                int lenA = TextInfo.Words.Count;
-                int lenB = sb.LengthInTextElements;
-
                 int LengthError = lenA / 10 + 1;
 
                 string la = "";
@@ -6432,7 +6454,10 @@ namespace TypeSunny.UI
 
                 bool LengthMatch = Math.Abs(lenB - lenA) <= LengthError;
 
-                return LastMatch && LengthMatch;
+                // 看打模式沿用原有模糊尾判（允许少打少量字后按尾部匹配结算），故 allowShorterInput=true；
+                // 禁用回改生效时，只要输入长度到达段长也必须结算，避免段尾死锁。
+                return SegmentCompletionPolicy.ShouldFinish(
+                    lenB, lenA, LastMatch && LengthMatch, disableBackspaceInEffect, true);
             }
         }
 
@@ -7402,10 +7427,7 @@ public async Task SendArticle()
             }
 
             // 禁用回改模式：拦截退格、Esc、Ctrl+Z（赛文模式不受限制，IME编码中放行退格）
-            if (Config.GetBool("禁用回改") && StateManager.typingState == TypingState.typing
-                && StateManager.txtSource != TxtSource.raceApi
-                && StateManager.txtSource != TxtSource.jbs
-                && StateManager.txtSource != TxtSource.jisucup)
+            if (IsDisableBackspaceInEffect() && StateManager.typingState == TypingState.typing)
             {
                 Key inputKey = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
                 if (inputKey == Key.Back)
